@@ -845,6 +845,8 @@
 		});
 		/* 空闲时预加载适配层：首次点「连接魔方」不必等一串脚本 */
 		if (bt.preload) { bt.preload(); }
+		/* 壳里刚在别的魔方页连过魔方：本页自动接回去（原生链路没断，跳过设备选择器） */
+		if (window.CkBleResume) { window.CkBleResume.attach(toggleConnect); }
 	}
 
 	function toggleConnect() {
