@@ -356,6 +356,7 @@
 				<h3>反色</h3>
 				<div class="seg" id="modeSeg">
 					<button data-mode="invert" class="on">反色</button>
+					<button data-mode="color">彩色</button>
 					<button data-mode="threshold">阈值</button>
 					<button data-mode="none">原样</button>
 				</div>
@@ -372,7 +373,8 @@
 				<label class="chk"><input type="checkbox" id="autoLv" checked><span>自动色阶（扫描件灰底压成纯黑）</span></label>
 				<label class="chk"><input type="checkbox" id="edgeTrim" checked><span>裁掉扫描暗边（反色后不留白角）</span></label>
 				<label class="chk"><input type="checkbox" id="imgInv" checked><span>位图一并处理</span></label>
-				<p class="hint">彩色一律转黑白：取反后红变青，不转灰就不是「黑底白字」。<br>
+				<p class="hint"><b>反色</b>：彩色一律转黑白，最接近「黑底白字」。<br>
+					<b>彩色</b>：先整体取反，再把色相转回来——色相和饱和度都留着，红笔还是红笔、蓝笔还是蓝笔，只是明暗翻了。<br>
 					「阈值」把页面二值化：小于阈值算墨，适合底色发灰的扫描件。<br>
 					<b>这里的设置会自动记住</b>，下次打开还是你这套数值。</p>
 			</div>
@@ -458,6 +460,90 @@ function luminance(nums) {
     l = 1 - Math.min(1, 0.3 * c + 0.59 * m + 0.11 * y + k);
   }
   return l < 0 ? 0 : l > 1 ? 1 : l;
+}
+
+/* ============================================================
+ * 彩色模式（保留色相）
+ *
+ * 需求是「先把颜色取反，再把色相转回去」：逐通道取反会把色相推到对面
+ * （红→青），再转 180° 就回到原来的色相 —— 净效果是「明暗翻转、色相保留」。
+ *
+ * 直接按这个字面实现会绕开背景灰度 / 文字亮度 / 自动色阶这三根滑块（它们
+ * 全都作用在亮度上），于是预览能调、彩色模式却纹丝不动。所以这里换成等价
+ * 的写法：亮度的映射交给同一张 LUT，色相与饱和度原封不动。
+ * 黑白灰输入与「反色」模式逐像素一致，只有带彩度的颜色才多走一步 HSV。
+ * ============================================================ */
+
+/** CMYK 0..1 -> RGB 0..1（PDF 的 DeviceCMYK 是减色，k 是黑版） */
+function cmykToRgb(c, m, y, k) {
+  const kk = k > 1 ? 1 : k < 0 ? 0 : k;
+  const d = 1 - kk;
+  const f = (v) => {
+    const x = (1 - (v > 1 ? 1 : v < 0 ? 0 : v)) * d;
+    return x < 0 ? 0 : x > 1 ? 1 : x;
+  };
+  return [f(c), f(m), f(y)];
+}
+
+/** RGB 0..1 -> CMYK 0..1（cmykToRgb 的逆过程，用来保住 scn 的分量个数） */
+function rgbToCmyk(r, g, b) {
+  const k = 1 - Math.max(r, g, b);
+  if (k >= 0.999999) return [0, 0, 0, 1];
+  const d = 1 - k;
+  return [(1 - r - k) / d, (1 - g - k) / d, (1 - b - k) / d, k];
+}
+
+/**
+ * 单像素彩色映射：色相/饱和度不动，亮度换到 targetU(亮度)。
+ *
+ * 为什么是「缩放 V」而不是直接改 HSL 的 L：HSL 的 L=(max+min)/2 跟感知亮度
+ * 不是一回事，红(255,0,0) 的 L 只有 0.5，按 L 映射会把亮红压成暗红；
+ * 按「目标亮度 / 当前亮度」缩放 V 则能保住原有彩度，深蓝仍是亮蓝、亮红仍是亮红。
+ *
+ * @param {number} r 0..1
+ * @param {number} g 0..1
+ * @param {number} b 0..1
+ * @param {(u:number)=>number} targetU 亮度 0..1 -> 目标亮度 0..1
+ * @returns {number} 打包的 0xRRGGBB
+ */
+function mapColorPixel(r, g, b, targetU) {
+  const R = r < 0 ? 0 : r > 1 ? 1 : r;
+  const G = g < 0 ? 0 : g > 1 ? 1 : g;
+  const B = b < 0 ? 0 : b > 1 ? 1 : b;
+  const lum = 0.299 * R + 0.587 * G + 0.114 * B;
+  const t = targetU(lum);
+  let oR = t, oG = t, oB = t;
+
+  const max = R > G ? (R > B ? R : B) : (G > B ? G : B);
+  const min = R < G ? (R < B ? R : B) : (G < B ? G : B);
+  const d = max - min;
+  // 纯黑（墨）与灰阶（纸、扫描底）没有色相可言，直接给目标亮度 ——
+  // 这条分支让黑白文档在「彩色」模式下与「反色」模式逐像素相同。
+  // 阈值取 0.06（≈15/255）而不是「只要有一点点差」：JPEG 噪点、抗锯齿、
+  // 渲染器的 CMYK→RGB 换算都会给中性灰染上一丝色偏，照 HSV 放大后
+  // 一片灰底会变成淡淡的彩色，看起来像"整页发蓝"。
+  if (lum > 1e-4 && max > 1e-4 && d > 0.06) {
+    const s = d / max;
+    let h;
+    if (max === R) h = ((G - B) / d) % 6;
+    else if (max === G) h = (B - R) / d + 2;
+    else h = (R - G) / d + 4;
+    let v = max * (t / lum);
+    if (v > 1) v = 1;
+    const c = v * s;
+    const hh = ((h % 6) + 6) % 6;
+    const x = c * (1 - Math.abs((hh % 2) - 1));
+    const m = v - c;
+    let rr = 0, gg = 0, bb = 0;
+    if (hh < 1) { rr = c; gg = x; }
+    else if (hh < 2) { rr = x; gg = c; }
+    else if (hh < 3) { gg = c; bb = x; }
+    else if (hh < 4) { gg = x; bb = c; }
+    else if (hh < 5) { rr = x; bb = c; }
+    else { rr = c; bb = x; }
+    oR = rr + m; oG = gg + m; oB = bb + m;
+  }
+  return ((Math.round(oR * 255) & 255) << 16) | ((Math.round(oG * 255) & 255) << 8) | (Math.round(oB * 255) & 255);
 }
 
 /* ============================================================
@@ -649,6 +735,7 @@ function skipInlineImage(s, i) {
  *
  * 必须与预览（paint()）用同一张查找表，否则就是「预览好看、导出不对」：
  *   mode=none       原样返回（矢量导出就是复制文件，不再反色）
+ *   mode=color      彩色模式：分量个数原样保留，色相保住的按 LUT 换亮度
  *   其它            u(0..1) → LUT[round(u*255)] / 255
  *
  * LUT 由 makeModeLut() 统一产出，预览、矢量导出、图片导出三条链路共用一份。
@@ -665,14 +752,32 @@ function rewriteColors(src, bg, ink, opt) {
   if (mode === 'none') return src;              // 原样模式：一个字节都不碰
 
   const table = o.lut || null;
+  const keepColor = mode === 'color';
 
   /** 0..1 亮度 -> 输出灰度 0..1 */
-  const mapU = (u) => {
+  const targetU = (u) => {
     const v = Math.round(u * 255);
     const idx = v < 0 ? 0 : v > 255 ? 255 : v;
-    if (table) return fmt(table[idx] / 255);
+    if (table) return table[idx] / 255;
     // 没有 LUT 时的兜底：与 makeLevelsLut 在 auto=false 时等价
-    return fmt(bg + (1 - idx / 255) * (ink - bg));
+    return bg + (1 - idx / 255) * (ink - bg);
+  };
+
+  /** 0..1 亮度 -> 输出灰度 0..1 的字符串形式 */
+  const mapU = (u) => fmt(targetU(u));
+
+  /** 3/4 分量（0..1）-> 输出分量数组（字符串）；彩色模式保留分量个数 */
+  const mapN = (nums) => {
+    if (!keepColor) return [mapU(luminance(nums))];
+    const rgb = nums.length === 4 ? cmykToRgb(nums[0], nums[1], nums[2], nums[3]) : nums;
+    const pk = mapColorPixel(rgb[0], rgb[1], rgb[2], targetU);
+    const R = ((pk >> 16) & 255) / 255;
+    const G = ((pk >> 8) & 255) / 255;
+    const B = (pk & 255) / 255;
+    // scn/SCN 的分量个数由当前 /CS 决定，把 4 分量硬改成 3 分量在 CMYK
+    // 色彩空间里是非法的（Acrobat 会整页报错），所以按原个数写回去。
+    if (nums.length === 4) return rgbToCmyk(R, G, B).map(fmt);
+    return [fmt(R), fmt(G), fmt(B)];
   };
 
   const out = [];
@@ -727,8 +832,12 @@ function rewriteColors(src, bg, ink, opt) {
     } else if (pure && COLOR_N.has(tok) && nums.length === 1) {
       out.push(mapU(nums[0]) + ' ' + tok + '\n');
     } else if (pure && COLOR_N.has(tok) && (nums.length === 3 || nums.length === 4)) {
-      // 彩色统一降为灰度：否则红变青，出来的不是"黑底白字"
-      out.push(mapU(luminance(nums)) + (STROKE_N.has(tok) ? ' G\n' : ' g\n'));
+      if (keepColor) {
+        out.push(mapN(nums).join(' ') + ' ' + tok + '\n');
+      } else {
+        // 彩色统一降为灰度：否则红变青，出来的不是"黑底白字"
+        out.push(mapU(luminance(nums)) + (STROKE_N.has(tok) ? ' G\n' : ' g\n'));
+      }
     } else {
       out.push(pend + tok + '\n');
     }
@@ -745,6 +854,7 @@ function rewriteColors(src, bg, ink, opt) {
  *
  * 流程：取每页内容流 → 颜色算子取反（彩色降为灰度）→ 前面插一张底色矩形 → 写回；
  *      再递归处理资源里的 Form XObject（水印/模板/拍平的页）；
+ *      再处理 /Annots 的外观流（手写批注、高亮、图章、表单域都不在页面内容流里）；
  *      位图在浏览器里解成像素、转灰度取反后重新编码（不再用 /Decode，
  *      因为 poppler 系渲染器会忽略 /Decode，表现为"转换后毫无变化"）。
  * ============================================================ */
@@ -755,12 +865,17 @@ function rewriteColors(src, bg, ink, opt) {
  * @param {{bg:number, ink:number, mode?:string, thr?:number, smooth?:number,
  *          images?:boolean, autoLevel?:boolean, edge?:boolean}} opts  bg/ink 为 0..255
  * @param {(done:number,total:number)=>void} [onProgress]
- * @returns {Promise<{bytes:Uint8Array, failed:number, forms:number, images:number}>}
+ * @returns {Promise<{bytes:Uint8Array, failed:number, forms:number, images:number, annots:number}>}
  */
 async function vectorInvert(PDFLib, bytes, opts, onProgress) {
   const { PDFDocument, PDFName, PDFArray, PDFRawStream, decodePDFRawStream } = PDFLib;
 
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  // 加密的文件内容流是密文：按字节改写只会把整份文档写坏（打开一片空白）。
+  // pdf-lib 解密不了（忽略加密 ≠ 解密），所以这里必须拦住，把话说清楚。
+  if (doc.isEncrypted) {
+    throw new Error('这份 PDF 是加密的，矢量反色会把内容流写坏；请改用「导出图片 PDF」。');
+  }
   const ctx = doc.context;
   const bg255 = opts.bg || 0;
   const ink255 = opts.ink == null ? 255 : opts.ink;
@@ -806,7 +921,29 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
       default: return 0;
     }
   }
-  let forms = 0, imgs = 0, failed = 0;
+
+  /** /Indexed（调色板）色彩空间：像素是调色板下标，直接当亮度用会把整页涂成花屏。
+   *  返回 {base, hival, pal} 或 null；pal 是按 base 通道排列的字节表。 */
+  function indexedInfo(cs) {
+    if (!(cs instanceof PDFArray)) return null;
+    const head = cs.get(0) ? cs.get(0).toString() : '';
+    if (head !== '/Indexed' && head !== '/I') return null;
+    const base = componentsOf(ctx.lookup(cs.get(1)));
+    if (base !== 1 && base !== 3) return null;
+    const hv = ctx.lookup(cs.get(2));
+    const hival = hv && typeof hv.asNumber === 'function' ? hv.asNumber() : 255;
+    const look = ctx.lookup(cs.get(3));
+    let pal = null;
+    if (look instanceof PDFRawStream) {
+      try { pal = decodePDFRawStream(look).decode(); } catch (e) { return null; }
+    } else if (look) {
+      try { pal = typeof look.asBytes === 'function' ? look.asBytes() : latin1ToBytes(look.decodeText ? look.decodeText() : String(look)); }
+      catch (e) { return null; }
+    }
+    if (!pal || pal.length < base) return null;
+    return { base, hival, pal };
+  }
+  let forms = 0, imgs = 0, failed = 0, annots = 0;
 
   /** 取出一条内容流（单条或数组）解码后合并的字节 */
   function readContents(node) {
@@ -833,6 +970,27 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
     return buf;
   }
 
+  /** 就地改写一条流（内容流 / 外观流 / 模板流）里的颜色算子。
+   *  与「新建一条流再把资源里的引用换掉」相比，原地改写不会在文件里留下
+   *  没人引用的旧数据（批注外观流有成百上千条时，这能省下可观的体积）。 */
+  function remapStreamInPlace(stream) {
+    const inner = decodePDFRawStream(stream).decode();
+    const text = rewriteColors(bytesToLatin1(inner), bg, ink, {
+      mode, thr: opts.thr, smooth: opts.smooth, lut,
+    });
+    // 复制原字典（去掉滤波器相关项）。注意 pdf-lib 的 flateStream 会 {...dict}，
+    // 必须给普通对象，直接塞 PDFDict 会被摊成 {dict, context} 两个键。
+    const keep = {};
+    for (const [k2, v2] of stream.dict.entries()) {
+      const n2 = k2.toString().replace(/^\//, '');
+      if (n2 === 'Filter' || n2 === 'Length' || n2 === 'DecodeParms') continue;
+      keep[n2] = v2;
+    }
+    const ns = ctx.flateStream(latin1ToBytes(text), keep);
+    stream.dict = ns.dict;
+    stream.contents = ns.contents;
+  }
+
   /** 递归：Form XObject 内容取反、位图转灰度取反 */
   async function processResources(res) {
     if (!res) return;
@@ -851,22 +1009,9 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
         seenForm.add(id);
         try {
           // Form 的内容就是这条流本身，不在 /Contents 里
-          const inner = decodePDFRawStream(obj).decode();
-          const text = rewriteColors(bytesToLatin1(inner), bg, ink, {
-            mode, thr: opts.thr, smooth: opts.smooth, lut,
-          });
-          // 复制原字典（去掉滤波器相关项）。注意 pdf-lib 的 flateStream 会 {...dict}，
-          // 必须给普通对象，直接塞 PDFDict 会被摊成 {dict, context} 两个键。
-          const keep = {};
-          for (const [k2, v2] of obj.dict.entries()) {
-            const n2 = k2.toString().replace(/^\//, '');
-            if (n2 === 'Filter' || n2 === 'Length' || n2 === 'DecodeParms') continue;
-            keep[n2] = v2;
-          }
-          const ns = ctx.flateStream(latin1ToBytes(text), keep);
-          xo.set(key, ctx.register(ns));
+          remapStreamInPlace(obj);
           forms++;
-          const subRes = ns.dict.get(PDFName.of('Resources'));
+          const subRes = obj.dict.get(PDFName.of('Resources'));
           await processResources(subRes ? ctx.lookup(subRes) : null);
         } catch (e) {
           /* 解不开的流就保持原样 */
@@ -877,8 +1022,10 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
         const mask = obj.dict.get(PDFName.of('ImageMask'));
         if (mask && mask.toString() === '/true') continue;
         // /ColorSpace 可能是间接引用（扫描仪导出常见），必须先 lookup
-        const n = componentsOf(ctx.lookup(obj.dict.get(PDFName.of('ColorSpace'))));
-        if (!n) continue;
+        const csObj = ctx.lookup(obj.dict.get(PDFName.of('ColorSpace')));
+        const n = componentsOf(csObj);
+        const pal = n ? null : indexedInfo(csObj);   // 调色板图：像素是下标而不是颜色
+        if (!n && !pal) continue;
 
         // 同一张图被多页共用：替换结果缓存一份，逐页挂回去
         if (imgDone.has(id)) {
@@ -890,7 +1037,7 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
         let handled = false;
         if (canRaster) {
           try {
-            const ns = await grayJpegStream(obj, n);
+            const ns = await remapImageStream(obj, n || (pal ? pal.base : 0), pal);
             if (ns) {
               // 原地改写的返回的是同一个对象，再 register 会在文件里多出一份副本
               const refNew = ns === obj ? ref : ctx.register(ns);
@@ -902,8 +1049,10 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
           } catch (e) { console.warn('[img]', e && e.message); }
         }
         if (!handled) {
+          // 退回 /Decode：只有 Acrobat 认这一手，poppler 系会忽略，但总比不动强
+          const nc = pal ? pal.base : n;
           const dec = [];
-          for (let k = 0; k < n; k++) dec.push(1, 0);
+          for (let k = 0; k < nc; k++) dec.push(1, 0);
           obj.dict.set(PDFName.of('Decode'), ctx.obj(dec));
           imgDone.set(id, null);
           imgs++;
@@ -1040,8 +1189,54 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
     return tables;
   }
 
-  /** 把一张图像流变成灰度 JPEG 流；无法处理时返回 null（调用方退回 /Decode） */
-  async function grayJpegStream(obj, nComp) {
+  /** 按每样本位数把原始字节铺成 1 字节/样本（0..255），并套上 /Decode 表。
+   *  bpc=1 的二值扫描件、bpc=4 的索引色图全靠它：以前一律按 8 位读，
+   *  长度检查直接判不合格 —— 这类图只能退回 /Decode，而 poppler 系又不认这一手。 */
+  function unpackSamples(raw, w, h, nComp, bpc, dt, rawVals) {
+    const count = w * h * nComp;
+    const out = new Uint8Array(count);
+    // rawVals：样本本身就是「调色板下标」而不是亮度，绝不能再拉伸到 0..255，
+    // 否则 4bit 调色板图的每个像素都会被换成别的颜色（1 → 255 直接越界）。
+    if (bpc === 8) {
+      if (raw.length < count) return null;
+      for (let i = 0; i < count; i++) out[i] = dt ? dt[i % nComp][raw[i]] : raw[i];
+      return out;
+    }
+    if (bpc === 16) {
+      if (raw.length < count * 2) return null;
+      for (let i = 0; i < count; i++) {
+        const v16 = raw[i * 2] * 256 + raw[i * 2 + 1];
+        out[i] = dt ? dt[i % nComp][v16] : raw[i * 2];
+      }
+      return out;
+    }
+    if (bpc === 1 || bpc === 2 || bpc === 4) {
+      const perByte = 8 / bpc;
+      const rowSamples = w * nComp;
+      const rowBytes = Math.ceil(rowSamples / perByte);
+      if (raw.length < rowBytes * h) return null;
+      const mask = (1 << bpc) - 1;
+      let o = 0;
+      for (let y = 0; y < h; y++) {
+        const base = y * rowBytes;
+        for (let x = 0; x < rowSamples; x++) {
+          const bit = x * bpc;
+          const sv = (raw[base + (bit >> 3)] >> (8 - bpc - (bit & 7))) & mask;
+          out[o] = dt ? dt[o % nComp][sv] : (rawVals ? sv : Math.round((sv * 255) / mask));
+          o++;
+        }
+      }
+      return out;
+    }
+    return null;
+  }
+
+  /** 把一张图像流按当前模式重写：反色 → 1 通道灰度，彩色 → 3 通道 RGB。
+   *  无法处理时返回 null（调用方退回 /Decode）。
+   *  @param {object} obj   图像 XObject（PDFRawStream）
+   *  @param {number} nComp 颜色分量数（1/3/4）
+   *  @param {{base:number,pal:Uint8Array}|null} pal 调色板（/Indexed 时非空） */
+  async function remapImageStream(obj, nComp, pal) {
     const filt = obj.dict.get(PDFName.of('Filter'));
     // /Filter 可能是数组（扫描仪/相机 App 常写成 [/DCTDecode]），
     // 只认名字会把整张图漏掉，退回 /Decode 后 pdfium/poppler 又不认，导出来还是白底。
@@ -1079,45 +1274,63 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
       h = num(obj.dict.get(PDFName.of('Height')));
       const bpc = num(obj.dict.get(PDFName.of('BitsPerComponent'))) || 8;
       let raw = decodePDFRawStream(obj).decode();
+      // 调色板图的样本只有 1 个通道，真正的颜色要去调色板里查
+      const nSrc = pal ? 1 : nComp;
 
       // 预测器：/DecodeParms 可能是单个字典，也可能是与 /Filter 一一对应的数组
       let dpRaw = ctx.lookup(obj.dict.get(PDFName.of('DecodeParms')));
       if (dpRaw instanceof PDFArray) dpRaw = ctx.lookup(dpRaw.get(0));
-      let pred = 1, colors = nComp, cols = w;
+      let pred = 1, colors = nSrc, cols = w;
       if (dpRaw && typeof dpRaw.get === 'function') {
         const pick = (key, dv) => {
           const x = ctx.lookup(dpRaw.get(PDFName.of(key)));
           return x && typeof x.asNumber === 'function' ? x.asNumber() : dv;
         };
         pred = pick('Predictor', 1);
-        colors = pick('Colors', nComp);
+        colors = pick('Colors', nSrc);
         cols = pick('Columns', w);
       }
       if (pred >= 10) {
-        if (bpc !== 8) return null;
+        // 预测器只按 8 位像素做差分；位数不同或通道数对不上时不能硬解
+        if (bpc !== 8 || colors !== nSrc) return null;
         const un = pngUnfilter(raw, cols, h, colors);
         if (!un) return null;
         raw = un;
-        nComp = colors;
       }
 
-      if (!w || !h || raw.length < w * h * nComp) return null;
-      // /Decode 必须在算亮度之前应用：扫描件常存成反相 + /Decode [1 0]
-      const dec = readDecode(obj.dict, nComp);
-      const dt = dec ? applyDecodeTables(dec, nComp, bpc) : null;
+      if (!w || !h) return null;
+      // /Decode 必须在算亮度之前应用：扫描件常存成反相 + /Decode [1 0]。
+      // 调色板图的 /Decode 翻转的是"下标"而不是亮度，语义不同又不常见，直接忽略。
+      const dec = pal ? null : readDecode(obj.dict, nSrc);
+      const dt = dec ? applyDecodeTables(dec, nSrc, bpc) : null;
+      const s = unpackSamples(raw, w, h, nSrc, bpc, dt, !!pal);
+      if (!s) return null;
+
       img = new ImageData(w, h);
       const d = img.data;
+      const palBytes = pal ? pal.pal : null;
+      const palBase = pal ? pal.base : 1;
       for (let i = 0, p = 0; i < w * h; i++, p += 4) {
-        if (nComp === 1) {
-          const v = dt ? dt[0][raw[i]] : raw[i];
-          d[p] = d[p + 1] = d[p + 2] = v;
+        let R, G, B;
+        if (pal) {
+          const off = s[i] * palBase;
+          if (palBase === 1) { R = G = B = palBytes[off] || 0; }
+          else {
+            R = palBytes[off] || 0;
+            G = palBytes[off + 1] || 0;
+            B = palBytes[off + 2] || 0;
+          }
+        } else if (nComp === 1) {
+          R = G = B = s[i];
+        } else if (nComp === 4) {
+          // CMYK 的 Flate 图以前被当成 RGB 读（黑版直接丢掉），K 越重偏色越离谱
+          const rgb = cmykToRgb(s[i * 4] / 255, s[i * 4 + 1] / 255, s[i * 4 + 2] / 255, s[i * 4 + 3] / 255);
+          R = Math.round(rgb[0] * 255); G = Math.round(rgb[1] * 255); B = Math.round(rgb[2] * 255);
         } else {
           const q = i * nComp;
-          d[p] = dt ? dt[0][raw[q]] : raw[q];
-          d[p + 1] = dt ? dt[1][raw[q + 1]] : raw[q + 1];
-          d[p + 2] = dt ? dt[2][raw[q + 2]] : raw[q + 2];
+          R = s[q]; G = s[q + 1]; B = s[q + 2];
         }
-        d[p + 3] = 255;
+        d[p] = R; d[p + 1] = G; d[p + 2] = B; d[p + 3] = 255;
       }
       // 已经按真实亮度重编码，旧的 /Decode 必须去掉，否则会被再翻一次
       obj.dict.delete(PDFName.of('Decode'));
@@ -1129,97 +1342,104 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
     const bgV = opts.bg || 0;
     // 有共享色阶就用共享的：预览里这块图长什么样，导出后就长什么样。
     // 没有才按这张图自己的直方图估。
-    const lut = sharedLut || buildLut(d, bgV, opts.ink == null ? 255 : opts.ink, opts.autoLevel !== false);
+    const lut2 = sharedLut || buildLut(d, bgV, opts.ink == null ? 255 : opts.ink, opts.autoLevel !== false);
+    const keepColor = mode === 'color';
     const gray = new Uint8Array(w * h);
+    // 顺手判一下这张图有没有彩度：整张黑白的图在彩色模式下按灰度处理，
+    // 结果与反色一致，还省掉逐像素的 HSV 运算。
+    let hasColor = false;
     for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
-      gray[i] = (0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]) | 0;
+      const r = d[p], g = d[p + 1], b = d[p + 2];
+      gray[i] = (0.299 * r + 0.587 * g + 0.114 * b) | 0;
+      if (keepColor && !hasColor) {
+        const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        if (mx - mn > 15) hasColor = true;
+      }
     }
+    const keepPx = keepColor && hasColor;
     // 只裁整页扫描：带透明蒙版的贴图不能裁（边缘会被涂黑），
     // 小图（二维码、logo）裁 6px 会削掉定位方块，直接扫码失败。
     const hasMask = !!(obj.dict.get(PDFName.of('SMask')) || obj.dict.get(PDFName.of('Mask')));
     const cut = opts.edge !== false && !hasMask && w >= 800 && h >= 800
       ? edgeCuts(gray, w, h, 180) : null;
     const useCut = cut && cut.any;
+
+    const idxOf = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+    const targetU = (u) => lut2[idxOf(Math.round(u * 255))] / 255;
+
+    // 目标像素：反色模式 1 通道（灰度），彩色模式 3 通道
+    const ch = keepPx ? 3 : 1;
+    const px = new Uint8Array(w * h * ch);
     for (let i = 0, p = 0, x = 0, y = 0; i < gray.length; i++, p += 4) {
-      let g2;
+      const o = i * ch;
       if (useCut && (x < cut.cutL[y] || x >= w - cut.cutR[y] ||
                      y < cut.cutT[x] || y >= h - cut.cutB[x])) {
-        g2 = bgV;                       // 纸外暗影：反色后本会变白，直接按背景
+        // 纸外暗影：反色后本会变白，直接按背景
+        if (keepPx) { px[o] = px[o + 1] = px[o + 2] = bgV; } else px[o] = bgV;
+      } else if (keepPx) {
+        const pk = mapColorPixel(d[p] / 255, d[p + 1] / 255, d[p + 2] / 255, targetU);
+        px[o] = (pk >> 16) & 255;
+        px[o + 1] = (pk >> 8) & 255;
+        px[o + 2] = pk & 255;
       } else {
-        g2 = lut[gray[i]];
+        px[o] = lut2[gray[i]];
       }
-      d[p] = d[p + 1] = d[p + 2] = g2;
       if (++x === w) { x = 0; y++; }
     }
 
-    // 抽出 1 通道灰度（此时 R=G=B），走 FlateDecode：
-    // canvas 只能编出 3 通道 JPEG，标成 /DeviceGray 就成了非法组合（1 通道声明 + 3 通道数据），
-    // 而且反色后的文档高度二值化，Flate 无损还比 JPEG 小。
-    for (let i = 0, p = 0; i < gray.length; i++, p += 4) gray[i] = d[p];
-
-    if (typeof CompressionStream === 'function') {
-      try {
-        const packed = await deflateBytes(gray);
-        // 拍照类扫描件（纸张纹理、渐变多）JPEG 更省；文档类二值化后 Flate 更省。
-        // 两条都算一遍取小的，代价是多一次编码。
-        const cv = makeCanvas(w, h);
-        cv.getContext('2d').putImageData(img, 0, 0);
-        const jpeg = await toJpeg(cv);
-        if (jpeg.length + 256 < packed.length) {
-          const d2 = obj.dict;
-          d2.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
-          // canvas 出来的 JPEG 一定是 3 通道，声明 DeviceGray 就是非法组合
-          d2.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
-          d2.set(PDFName.of('Width'), ctx.obj(w));
-          d2.set(PDFName.of('Height'), ctx.obj(h));
-          d2.set(PDFName.of('BitsPerComponent'), ctx.obj(8));
-          d2.set(PDFName.of('Length'), ctx.obj(jpeg.length));
-          d2.delete(PDFName.of('Decode'));
-          d2.delete(PDFName.of('DecodeParms'));
-          obj.contents = jpeg;
-          return obj;
-        }
-        // 原地改写同一条流：新建对象会在文件里留下无人引用的旧数据，体积翻倍
-        const d2 = obj.dict;
-        d2.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
-        d2.set(PDFName.of('ColorSpace'), PDFName.of('DeviceGray'));
-        d2.set(PDFName.of('Width'), ctx.obj(w));
-        d2.set(PDFName.of('Height'), ctx.obj(h));
-        d2.set(PDFName.of('BitsPerComponent'), ctx.obj(8));
-        d2.set(PDFName.of('Length'), ctx.obj(packed.length));
-        d2.delete(PDFName.of('Decode'));
-        d2.delete(PDFName.of('DecodeParms'));
-        obj.contents = packed;
-        return obj;
-      } catch (e) { /* 没有 CompressionStream 就退回 JPEG */ }
+    // 写回 RGBA 供 canvas 编 JPEG（canvas 只认 RGBA）
+    for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+      if (keepPx) {
+        d[p] = px[i * 3]; d[p + 1] = px[i * 3 + 1]; d[p + 2] = px[i * 3 + 2];
+      } else {
+        d[p] = d[p + 1] = d[p + 2] = px[i];
+      }
+      d[p + 3] = 255;
     }
 
-    // 回退：canvas 出来的 JPEG 一定是 3 通道，必须声明 /DeviceRGB 才能解码
     const cv = makeCanvas(w, h);
     cv.getContext('2d').putImageData(img, 0, 0);
     const jpeg = await toJpeg(cv);
-    try {
-      const d2 = obj.dict;
-      d2.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
-      d2.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
-      d2.set(PDFName.of('Width'), ctx.obj(w));
-      d2.set(PDFName.of('Height'), ctx.obj(h));
-      d2.set(PDFName.of('BitsPerComponent'), ctx.obj(8));
-      d2.set(PDFName.of('Length'), ctx.obj(jpeg.length));
-      d2.delete(PDFName.of('Decode'));
-      d2.delete(PDFName.of('DecodeParms'));
-      obj.contents = jpeg;
-      return obj;
-    } catch (e) {
-      const dict = {
-        Type: 'XObject', Subtype: 'Image',
-        Width: w, Height: h, BitsPerComponent: 8,
-        ColorSpace: 'DeviceRGB', Filter: 'DCTDecode',
-      };
-      const sm = obj.dict.get(PDFName.of('SMask'));
-      if (sm) dict.SMask = sm;
-      return PDFLib.PDFRawStream.of(ctx.obj(dict), jpeg);
+
+    /** 把编码结果挂回原流（原地改写，不新建对象，文件里不会多留一份旧数据） */
+    const writeBack = (bytes, isJpeg) => {
+      try {
+        const d2 = obj.dict;
+        d2.set(PDFName.of('Filter'), PDFName.of(isJpeg ? 'DCTDecode' : 'FlateDecode'));
+        // canvas 出来的 JPEG 一定是 3 通道，声明 /DeviceGray 就是非法组合
+        d2.set(PDFName.of('ColorSpace'), PDFName.of(keepPx || isJpeg ? 'DeviceRGB' : 'DeviceGray'));
+        d2.set(PDFName.of('Width'), ctx.obj(w));
+        d2.set(PDFName.of('Height'), ctx.obj(h));
+        d2.set(PDFName.of('BitsPerComponent'), ctx.obj(8));
+        d2.set(PDFName.of('Length'), ctx.obj(bytes.length));
+        d2.delete(PDFName.of('Decode'));
+        d2.delete(PDFName.of('DecodeParms'));
+        obj.contents = bytes;
+        return obj;
+      } catch (e) {
+        // 改不动就地字典就新建一条流返回，调用方会 register 并挂回资源
+        const dict = {
+          Type: 'XObject', Subtype: 'Image',
+          Width: w, Height: h, BitsPerComponent: 8,
+          ColorSpace: 'DeviceRGB', Filter: 'DCTDecode',
+        };
+        const sm = obj.dict.get(PDFName.of('SMask'));
+        if (sm) dict.SMask = sm;
+        return PDFLib.PDFRawStream.of(ctx.obj(dict), bytes);
+      }
+    };
+
+    if (typeof CompressionStream === 'function') {
+      try {
+        // 拍照类扫描件（纸张纹理、渐变多）JPEG 更省；文档类二值化后 Flate 更省。
+        // 两条都算一遍取小的，代价是多一次编码。
+        const packed = await deflateBytes(px);
+        if (jpeg.length + 256 < packed.length) return writeBack(jpeg, true);
+        return writeBack(packed, false);
+      } catch (e) { /* 没有 CompressionStream 就退回 JPEG */ }
     }
+    return writeBack(jpeg, true);
   }
 
   /** 把一条内容流里的灰度直方图统计出来。矢量导出靠它估纸/墨两端，
@@ -1301,6 +1521,60 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
     }
   }
 
+  /* ---------------- 批注（/Annots）的外观流 ----------------
+   * 手写批注、高亮、图章、表单域都不在页面内容流里：它们是各自的 /AP /N
+   * 外观流，由阅读器单独画在页面内容之上。只改内容流的话，批注还是原来的
+   * 黑笔 —— 底铺成黑的之后，整片手写痕迹就跟消失了一样。
+   * 外观流里常见 "q 0 0 0 rg ... h f Q" 这种纯色路径，走同一套颜色改写即可。
+   * 只处理 /N（常态）与 /R（悬停态），/D（按下态）看不见，跳过省时间。 */
+  const seenAp = new WeakSet();
+
+  async function processAppearance(stream) {
+    if (!stream || !stream.dict || seenAp.has(stream)) return false;
+    const sub = stream.dict.get(PDFName.of('Subtype'));
+    if (sub && sub.toString() !== '/Form') return false;   // /Image 外观由资源递归处理
+    seenAp.add(stream);
+    remapStreamInPlace(stream);
+    annots++;
+    const res = stream.dict.get(PDFName.of('Resources'));
+    await processResources(res ? ctx.lookup(res) : null);
+    return true;
+  }
+
+  async function processAnnotations(node) {
+    let raw;
+    try { raw = node.get(PDFName.of('Annots')); } catch (e) { return; }
+    if (!raw) return;
+    const arr = ctx.lookup(raw);
+    if (!(arr instanceof PDFArray)) return;
+    for (let k = 0; k < arr.size(); k++) {
+      let annot;
+      try { annot = ctx.lookup(arr.get(k)); } catch (e) { continue; }
+      if (!annot || !annot.dict) continue;
+      let ap;
+      try { ap = ctx.lookup(annot.dict.get(PDFName.of('AP'))); } catch (e) { continue; }
+      if (!ap || !ap.entries) continue;
+      for (const slot of ['N', 'R']) {
+        const key = PDFName.of(slot);
+        if (!ap.get(key)) continue;
+        let holder;
+        try { holder = ctx.lookup(ap.get(key)); } catch (e) { continue; }
+        if (!holder) continue;
+        if (holder.dict) {
+          // /N 直接就是一条外观流
+          try { await processAppearance(holder); } catch (e) { /* 解不开就保持原样 */ }
+        } else if (holder.entries) {
+          // /N 是状态字典（/Off /On ...，表单域常见）
+          for (const [, v] of [...holder.entries()]) {
+            let st;
+            try { st = ctx.lookup(v); } catch (e) { continue; }
+            try { await processAppearance(st); } catch (e) { /* 同上 */ }
+          }
+        }
+      }
+    }
+  }
+
   const pages = doc.getPages();
   for (let i = 0; i < pages.length; i++) {
     if (onProgress) onProgress(i + 1, pages.length);
@@ -1333,12 +1607,14 @@ async function vectorInvert(PDFLib, bytes, opts, onProgress) {
       });
       node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(latin1ToBytes(text), {})));
       await processResources(node.Resources ? node.Resources() : null);
+      // 批注再单独包一层 try：一条坏批注不该把整页算成"处理失败"
+      try { await processAnnotations(node); } catch (e) { /* 批注处理失败不影响页面本身 */ }
     } catch (e) {
       failed++;
     }
   }
 
-  return { bytes: await doc.save({ useObjectStreams: false }), failed, forms, images: imgs };
+  return { bytes: await doc.save({ useObjectStreams: false }), failed, forms, images: imgs, annots };
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -1468,8 +1744,23 @@ if (typeof module !== 'undefined' && module.exports) {
     return { cutL, cutR, cutT, cutB, any: sum > 0 };
   }
 
-  /** 把一块像素就地改写成"黑底白字"（预览与两种导出共用，保证结果一致）。
-   *  lut 是 256 项查找表，由 makeModeLut() 产生；不传就现场算一张。 */
+  /** 粗略判断一块像素里有没有"真的彩色"（抽样即可，不必精确）。
+   *  整页黑白/灰阶的文档在「彩色」模式下没必要逐像素算 HSV —— 那时它和
+   *  「反色」的结果逐像素相同，跳过这一步能省掉几千万次运算。 */
+  function hasChroma(data) {
+    const step = Math.max(4, Math.floor(data.length / 4 / 40000) * 4);
+    for (let i = 0; i + 2 < data.length; i += step) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      if (mx - mn > 15) return true;
+    }
+    return false;
+  }
+
+  /** 把一块像素就地改写成"目标效果"（预览与两种导出共用，保证结果一致）。
+   *  lut 是 256 项查找表，由 makeModeLut() 产生；不传就现场算一张。
+   *  反色/阈值模式输出灰度；彩色模式保留色相与饱和度，只换亮度。 */
   function paint(imgData, lut) {
     const { mode, bg, ink, thr, smooth, edge } = state.opts;
     if (mode === 'none') return;
@@ -1483,15 +1774,24 @@ if (typeof module !== 'undefined' && module.exports) {
     const { hist, total } = histFromPixels(imgData.data);
     const table = lut || makeModeLut(mode, hist, total, bg, ink, thr, smooth, state.opts.autoLevel);
     const cut = edge !== false && w > 16 && h > 16 ? edgeCuts(gray, w, h, 180) : null;
+    const keepColor = mode === 'color' && hasChroma(d);
+    const targetU = (u) => {
+      const v = Math.round(u * 255);
+      return table[v < 0 ? 0 : v > 255 ? 255 : v] / 255;
+    };
     for (let i = 0, p = 0, x = 0, y = 0; i < gray.length; i++, p += 4) {
-      let v;
       if (cut && cut.any && (x < cut.cutL[y] || x >= w - cut.cutR[y] ||
                              y < cut.cutT[x] || y >= h - cut.cutB[x])) {
-        v = bg;                                   // 纸外的暗影：反色后本会变白，直接按背景
+        d[p] = d[p + 1] = d[p + 2] = bg;          // 纸外的暗影：反色后本会变白，直接按背景
+      } else if (keepColor) {
+        const pk = mapColorPixel(d[p] / 255, d[p + 1] / 255, d[p + 2] / 255, targetU);
+        d[p] = (pk >> 16) & 255;
+        d[p + 1] = (pk >> 8) & 255;
+        d[p + 2] = pk & 255;
       } else {
-        v = table[gray[i]];
+        const v = table[gray[i]];
+        d[p] = d[p + 1] = d[p + 2] = v;
       }
-      d[p] = d[p + 1] = d[p + 2] = v;
       d[p + 3] = 255;
       if (++x === w) { x = 0; y++; }
     }
@@ -1599,7 +1899,11 @@ if (typeof module !== 'undefined' && module.exports) {
       rest();
     } catch (e) {
       console.error(e);
-      toast('打不开这个 PDF：' + e.message, true);
+      // 加密文件 pdf.js 会抛 PasswordException：给一句人话，别让人以为是文件坏了
+      const msg = (e && (e.name === 'PasswordException'
+        ? '这个 PDF 有打开密码，先解密再拖进来'
+        : e.message)) || '未知错误';
+      toast('打不开这个 PDF：' + msg, true);
     } finally {
       busy(false);
     }
@@ -1728,12 +2032,15 @@ if (typeof module !== 'undefined' && module.exports) {
 
       if (r.failed) toast(`有 ${r.failed} 页没能处理（结构特殊），已原样保留`, true);
       saveBlob(new Blob([r.bytes], { type: 'application/pdf' }), state.name + ' - Dark.pdf');
-      const extra = [r.forms ? `${r.forms} 个表单` : '', r.images ? `${r.images} 张位图` : '']
-        .filter(Boolean).join(' · ');
+      const extra = [
+        r.forms ? `${r.forms} 个表单` : '',
+        r.images ? `${r.images} 张位图` : '',
+        r.annots ? `${r.annots} 条批注` : '',
+      ].filter(Boolean).join(' · ');
       toast('矢量反色 PDF 已导出' + (extra ? `（含 ${extra}）` : ''));
     } catch (e) {
       console.error(e);
-      toast('矢量导出失败（这类 PDF 结构不支持），请改用图片 PDF', true);
+      toast('矢量导出失败：' + ((e && e.message) || '这类 PDF 结构不支持') + '；可改用图片 PDF', true);
     } finally {
       busy(false);
     }
@@ -1759,10 +2066,10 @@ if (typeof module !== 'undefined' && module.exports) {
         const data = c2.getImageData(0, 0, cv.width, cv.height);
         applyColorToData(data, cv);
         c2.putImageData(data, 0, 0);
-        const enc = await grayFlate(data.data, cv.width, cv.height);
+        const enc = await pixFlate(data.data, cv.width, cv.height);
         imgs.push({
           w: cv.width, h: cv.height, pw: vp1.width, ph: vp1.height,
-          bytes: enc.bytes, flate: enc.flate,
+          bytes: enc.bytes, flate: enc.flate, ch: enc.ch,
         });
       }
       const pdf = await buildImagePdf(imgs);
@@ -1780,21 +2087,28 @@ if (typeof module !== 'undefined' && module.exports) {
     paint(imgData, lutFor(imgData));
   }
 
-  /** RGBA 像素 -> 1 通道灰度 + Flate 无损压缩。
+  /** RGBA 像素 -> 1 通道灰度（反色/阈值）或 3 通道 RGB（彩色）+ Flate 无损压缩。
    *  这里绝不能用 JPEG：反色后的文档大面积是同一灰度，
    *  JPEG 的 8x8 DCT 在平坦区会留下块状/条状振铃，
    *  放大缩小时还会跳动（看起来像"有根线在闪"）。Flate 无损，且这种图反而更小。
-   *  @returns {Promise<{bytes:Uint8Array, flate:boolean}>} */
-  async function grayFlate(rgba, w, h) {
-    const gray = new Uint8Array(w * h);
-    for (let i = 0, p = 0; i < gray.length; i++, p += 4) gray[i] = rgba[p];
+   *  @returns {Promise<{bytes:Uint8Array, flate:boolean, ch:number}>} */
+  async function pixFlate(rgba, w, h) {
+    const ch = state.opts.mode === 'color' && hasChroma(rgba) ? 3 : 1;
+    const px = new Uint8Array(w * h * ch);
+    for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+      if (ch === 3) {
+        px[i * 3] = rgba[p]; px[i * 3 + 1] = rgba[p + 1]; px[i * 3 + 2] = rgba[p + 2];
+      } else {
+        px[i] = rgba[p];
+      }
+    }
     if (typeof CompressionStream === 'function') {
       try {
-        const s = new Blob([gray]).stream().pipeThrough(new CompressionStream('deflate'));
-        return { bytes: new Uint8Array(await new Response(s).arrayBuffer()), flate: true };
+        const s = new Blob([px]).stream().pipeThrough(new CompressionStream('deflate'));
+        return { bytes: new Uint8Array(await new Response(s).arrayBuffer()), flate: true, ch };
       } catch (e) { /* 落到下面不压缩的兜底 */ }
     }
-    return { bytes: gray, flate: false };
+    return { bytes: px, flate: false, ch };
   }
 
   /* 手写一个只装灰度图的 PDF（避免再引一个 PDF 生成库） */
@@ -1826,7 +2140,7 @@ if (typeof module !== 'undefined' && module.exports) {
       const content = `q\n${p.pw.toFixed(2)} 0 0 ${p.ph.toFixed(2)} 0 0 cm\n/Im0 Do\nQ`;
       obj(contId, `<< /Length ${content.length} >>`, content);
       const imgDict = `<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} `
-        + `/ColorSpace /DeviceGray /BitsPerComponent 8`
+        + `/ColorSpace /Device${p.ch === 3 ? 'RGB' : 'Gray'} /BitsPerComponent 8`
         + (p.flate ? ' /Filter /FlateDecode' : '')
         + ` /Length ${p.bytes.length} >>`;
       obj(imgId, imgDict, p.bytes);
