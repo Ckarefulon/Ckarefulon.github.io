@@ -1383,6 +1383,9 @@
 				}
 			});
 		}
+
+		/* 壳里刚在别的魔方页连过魔方：本页自动接回去（原生链路没断，跳过设备选择器） */
+		if (window.CkBleResume) { window.CkBleResume.attach(connect); }
 	}
 
 	if (document.readyState === "loading") {

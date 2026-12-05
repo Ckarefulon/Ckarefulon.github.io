@@ -235,6 +235,8 @@
 						this.setStatus("error", "浏览器不支持 Web Bluetooth");
 						this.log("error", "请通过 Chrome/Edge 等支持 Web Bluetooth 的浏览器访问 localhost");
 					}
+					/* 壳里刚在别的魔方页连过魔方：本页自动接回去（原生链路没断，跳过设备选择器） */
+					if (window.CkBleResume) { window.CkBleResume.attach(function() { app.connect(); }); }
 				},
 
 				bindGroupSync: function() {

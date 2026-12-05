@@ -46,6 +46,8 @@
 	<!-- 智能魔方蓝牙桥（Cube 公用，与 Analyzer 同一份）。
 	     ⚠️ 必须排在 cube-timer.js 之前：计时台通过它取设备与转动事件。 -->
 	<script src="../assets/bluetooth/smartcube-bridge.js?v=2683" defer></script>
+	<!-- 跨页蓝牙续连（壳侧会话的站点薄封装，必须排在蓝牙桥之后） -->
+	<script src="../assets/bluetooth/ble-resume.js?v=2896" defer></script>
 
 	<!-- 页面逻辑：公共组件 → 阶段节点库 → 节点图 → 公用计时台 → 主应用 -->
 	<script src="trainer-common.js?v=2683" defer></script>
