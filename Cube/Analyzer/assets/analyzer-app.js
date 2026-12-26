@@ -701,28 +701,36 @@
       w.onmessage=e=>{
         const d=e.data||{};
         if(d.type==='ready'){workerState.ready=true;return}
-        const cb=workerState.pending.get(d.id);
-        if(cb){workerState.pending.delete(d.id);cb(d.ok?d.moves:null)}
+        const p=workerState.pending.get(d.id);
+        if(p){workerState.pending.delete(d.id);p.done(d.ok?d.moves:null)}
       };
       w.onerror=()=>{workerState.broken=true;workerState.worker=null;
-        // 已挂起的请求全部按失败结束，让调用方走兜底
-        workerState.pending.forEach(cb=>cb(null));workerState.pending.clear()};
+        // 已挂起的请求改走主线程兜底：直接回 null 会让页面拿 WCA 本体冒充「按当前状态算出的公式」
+        const lost=[...workerState.pending.values()];workerState.pending.clear();
+        lost.forEach(p=>p.done(scrambleFromFaceletSync(p.facelet)))};
       workerState.worker=w;
       return w;
     }catch(e){workerState.broken=true;return null}
   }
   /**
+   * Worker 起不来（不支持 / 加载失败）时在主线程兜底反算。
+   * 宁可一次性阻塞建表，也不能把「从复原态出发的 WCA 打乱」当成按当前状态算出的公式显示。
+   */
+  function scrambleFromFaceletSync(facelet){
+    try{return scrambleFromFacelet(facelet)}catch(e){return null}
+  }
+  /**
    * 在 Worker 里反算等价打乱（不阻塞主线程）。
    * 建表期间发来的请求照样排队，不预先回 null —— 交给 Worker 按序答。
-   * 只有 Worker 根本起不来（环境不支持）才 done(null)，让调用方兜底。
+   * Worker 根本起不来（环境不支持 / 加载失败）时改由主线程同步反算，结果语义不变。
    */
   function scrambleFromFaceletAsync(facelet,done){
     const w=ensureWorker();
-    if(!w){done(null);return}
+    if(!w){done(scrambleFromFaceletSync(facelet));return}
     const id=++workerState.seq;
-    workerState.pending.set(id,done);
+    workerState.pending.set(id,{done,facelet:String(facelet||'')});
     try{w.postMessage({type:'scramble',id,facelet:String(facelet||'')})}
-    catch(e){workerState.pending.delete(id);done(null)}
+    catch(e){workerState.pending.delete(id);done(scrambleFromFaceletSync(facelet))}
   }
 
   /** 换打乱时让在途结果作废 */

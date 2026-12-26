@@ -15,8 +15,10 @@
 'use strict';
 
 // cubejs 用 (function(){...}).call(this) + this.Cube = ... 挂全局，importScripts 下 this 即 worker 全局
-// 路径相对本文件（/Cube/Analyzer/）→ 退一级到 /Cube/assets/cube-solve/
-importScripts('../assets/cube-solve/cubejs-cube.js', '../assets/cube-solve/cubejs-solve.js');
+// 路径相对本文件（/Cube/Analyzer/assets/）→ 退两级到 /Cube/assets/cube-solve/
+// （2026-12-26：Worker 从 /Cube/Analyzer/ 挪进 assets/ 后这里还是退一级，落到
+//  不存在的 /Cube/Analyzer/assets/cube-solve/ 404，反算整体失效。）
+importScripts('../../assets/cube-solve/cubejs-cube.js', '../../assets/cube-solve/cubejs-solve.js');
 
 const SOLVED = 'UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB';
 let ready = false;
