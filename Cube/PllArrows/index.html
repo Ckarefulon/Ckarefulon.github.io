@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<link rel="icon" href="/favicon.svg?v=1877" type="image/svg+xml">
+
+	<script>
+		(function () {
+			try {
+				var t = localStorage.getItem("smartCubeTheme");
+				if (t === "light" || t === "dark") { document.documentElement.setAttribute("data-theme", t); }
+			} catch (e) {}
+		})();
+	</script>
+
+	<title>PLL 换位箭头 · 连线</title>
+	<meta name="description" content="给 PLL 的 21 个案例手工连线，标出每个位置上的块该去的家，并导出 JSON。">
+
+	<link rel="stylesheet" href="/ui/colors_and_type.css">
+	<link rel="stylesheet" href="/nav/nav.css?v=2475">
+	<script src="/nav/nav.js?v=2712" defer></script>
+	<script src="../assets/cube-figure/cube-figure.js?v=2875"></script>
+	<script src="./data.js?v=1"></script>
+
+	<style>
+		:root {
+			--pa-bg: var(--dsk-page-bg, #0f0d18);
+			--pa-card: var(--dsk-card, #1a1829);
+			--pa-line: var(--dsk-border, #2e2c44);
+			--pa-ink: var(--dsk-foreground, #e8e8f4);
+			--pa-muted: var(--dsk-foreground-muted, #a0a3b8);
+			--pa-subtle: var(--dsk-foreground-subtle, #6e7088);
+			--pa-accent: var(--dsk-accent, #6b5dc2);
+			--pa-cyan: #24f0ea;
+			--pa-warn: #e6b84a;
+			--pa-bad: #e85d6a;
+			--pa-good: #6fcf97;
+		}
+		* { box-sizing: border-box; }
+		html { color-scheme: dark; }
+		:root[data-theme="light"] { color-scheme: light; }
+		body {
+			margin: 0;
+			min-height: 100vh;
+			padding-top: var(--site-nav-height, 44px);
+			background: var(--pa-bg);
+			color: var(--pa-ink);
+			font-family: var(--dsk-font-sans, "Inter", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif);
+			font-size: 14px;
+			line-height: 1.55;
+			-webkit-font-smoothing: antialiased;
+		}
+		.paPage { max-width: 1180px; margin: 0 auto; padding: 26px 20px 72px; }
+		.paBack { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--pa-muted); text-decoration: none; }
+		.paBack:hover { color: var(--pa-cyan); }
+		.paTitle { margin: 12px 0 0; font-size: clamp(24px, 3.2vw, 34px); font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; }
+		.paSub { margin: 8px 0 0; color: var(--pa-muted); max-width: 760px; }
+		.paLayout { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 16px; margin-top: 22px; align-items: start; }
+
+		/* 左侧案例网格 */
+		.paGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 9px; }
+		.paCard {
+			position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px;
+			padding: 9px 6px 8px; border-radius: 12px; border: 1px solid var(--pa-line);
+			background: var(--pa-card); color: inherit; cursor: pointer; font: inherit;
+			transition: border-color .15s ease, transform .15s ease, background .15s ease;
+		}
+		.paCard:hover { border-color: var(--pa-accent); transform: translateY(-1px); }
+		.paCard:focus-visible { outline: 2px solid var(--pa-cyan); outline-offset: 2px; }
+		.paCard.active { border-color: var(--pa-cyan); box-shadow: 0 0 0 2px rgba(36, 240, 234, .22); }
+		.paCard svg { width: 84px; height: 84px; display: block; pointer-events: none; }
+		.paCardName { font-weight: 650; font-size: 13px; letter-spacing: .01em; }
+		.paCardTag { position: absolute; top: 6px; right: 6px; font-size: 9px; line-height: 1; padding: 3px 5px; border-radius: 999px; border: 1px solid var(--pa-line); color: var(--pa-muted); background: var(--pa-card); }
+		.paCardTag.old { color: var(--pa-warn); border-color: rgba(230, 184, 74, .45); }
+		.paCardDot { position: absolute; top: 7px; left: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--pa-cyan); box-shadow: 0 0 0 3px rgba(36, 240, 234, .18); display: none; }
+		.paCard.dirty .paCardDot { display: block; }
+
+		/* 右侧编辑器 */
+		.paEditor { position: sticky; top: calc(var(--site-nav-height, 44px) + 12px); padding: 16px; border-radius: 16px; border: 1px solid var(--pa-line); background: var(--pa-card); box-shadow: 0 14px 38px rgba(0, 0, 0, .22); }
+		.paEditorHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+		.paCaseName { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+		.paChip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10px; border: 1px solid var(--pa-line); color: var(--pa-muted); vertical-align: 2px; margin-left: 6px; }
+		.paChip.old { color: var(--pa-warn); border-color: rgba(230, 184, 74, .45); }
+		.paChip.dirty { color: var(--pa-cyan); border-color: rgba(36, 240, 234, .4); }
+		.paAlg { font-family: var(--dsk-font-mono, "Cascadia Code", "Consolas", monospace); font-size: 12px; color: var(--pa-muted); margin-top: 6px; word-break: break-word; line-height: 1.6; }
+		.paModes { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+		.paMode { height: 32px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--pa-line); background: transparent; color: var(--pa-muted); font: inherit; font-size: 12px; cursor: pointer; }
+		.paMode:hover { color: var(--pa-ink); border-color: var(--pa-accent); }
+		.paMode.active { background: var(--pa-accent); border-color: var(--pa-accent); color: #fff; font-weight: 650; }
+		.paHint { margin-left: auto; font-size: 11px; color: var(--pa-subtle); text-align: right; }
+		.paHint.sel { color: var(--pa-cyan); }
+		.paStageWrap { margin-top: 12px; border-radius: 12px; background: rgba(0, 0, 0, .16); border: 1px solid var(--pa-line); padding: 10px; }
+		:root[data-theme="light"] .paStageWrap { background: #f2f3f8; }
+		.paStage { width: 100%; max-width: 330px; margin: 0 auto; aspect-ratio: 1 / 1; }
+		.paStage svg { width: 100%; height: 100%; display: block; touch-action: manipulation; user-select: none; }
+		.paHot { fill: rgba(255, 255, 255, 0); stroke: transparent; stroke-width: 1.2; cursor: pointer; transition: fill .12s ease; }
+		.paHot:hover { fill: rgba(36, 240, 234, .16); stroke: var(--pa-cyan); stroke-width: .7; }
+		.paHot.sel { fill: rgba(36, 240, 234, .30); stroke: var(--pa-cyan); stroke-width: 1; }
+		.paStageLabel { text-align: center; margin-top: 6px; font-size: 11px; color: var(--pa-subtle); }
+		.paLegend { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; margin-top: 10px; font-size: 11px; color: var(--pa-muted); }
+		.paLegend b { color: var(--pa-ink); font-family: var(--dsk-font-mono, "Consolas", monospace); font-weight: 600; }
+		.paListHead { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; font-size: 12px; color: var(--pa-muted); }
+		.paListHead b { color: var(--pa-ink); font-weight: 650; font-size: 13px; }
+		.paArrows { list-style: none; margin: 7px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; min-height: 24px; }
+		.paArrow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--pa-line); background: rgba(255, 255, 255, .03); font-size: 12px; }
+		:root[data-theme="light"] .paArrow { background: rgba(0, 0, 0, .03); }
+		.paArrow .pair { font-family: var(--dsk-font-mono, "Consolas", monospace); font-weight: 650; color: var(--pa-ink); }
+		.paArrow .desc { color: var(--pa-muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+		.paArrow .del { flex: none; width: 24px; height: 24px; border-radius: 7px; border: 0; background: transparent; color: var(--pa-subtle); cursor: pointer; font-size: 15px; line-height: 1; }
+		.paArrow .del:hover { color: var(--pa-bad); background: rgba(232, 93, 106, .12); }
+		.paEmpty { padding: 8px 2px; font-size: 12px; color: var(--pa-subtle); }
+		.paActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+		.paBtn { height: 32px; padding: 0 11px; border-radius: 9px; border: 1px solid var(--pa-line); background: transparent; color: var(--pa-ink); font: inherit; font-size: 12px; cursor: pointer; }
+		.paBtn:hover { border-color: var(--pa-accent); background: rgba(107, 93, 194, .16); }
+		.paBtn:disabled { opacity: .45; cursor: not-allowed; }
+		.paWarn { margin-top: 9px; font-size: 11px; color: var(--pa-warn); min-height: 17px; line-height: 1.5; }
+		.paWarn.bad { color: var(--pa-bad); }
+		.paWarn.good { color: var(--pa-good); }
+
+		/* 导出区 */
+		.paExport { margin-top: 22px; padding: 16px; border-radius: 16px; border: 1px solid var(--pa-line); background: var(--pa-card); }
+		.paExport h2 { margin: 0; font-size: 16px; font-weight: 650; }
+		.paExport p { margin: 6px 0 0; color: var(--pa-muted); font-size: 12px; }
+		.paExportBtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+		.paBtn.primary { background: var(--pa-accent); border-color: var(--pa-accent); color: #fff; font-weight: 650; }
+		.paBtn.primary:hover { background: #7d6fd4; }
+		.paJson { width: 100%; min-height: 150px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--pa-line); background: rgba(0, 0, 0, .22); color: var(--pa-ink); font-family: var(--dsk-font-mono, "Consolas", monospace); font-size: 12px; line-height: 1.55; resize: vertical; white-space: pre; overflow: auto; }
+		:root[data-theme="light"] .paJson { background: #f6f7fb; }
+		.paFoot { margin-top: 16px; font-size: 11px; color: var(--pa-subtle); }
+
+		@media (max-width: 900px) {
+			.paLayout { grid-template-columns: 1fr; }
+			.paEditor { position: static; order: -1; }
+			.paGrid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+			.paCard svg { width: 72px; height: 72px; }
+		}
+	</style>
+</head>
+<body>
+	<main class="paPage">
+		<a class="paBack" href="/Cube/">&#8592; 返回 Cube</a>
+		<h1 class="paTitle">PLL 换位箭头 · 连线</h1>
+		<p class="paSub">左侧选一个案例，在右边的大图上<b>先点起点色块、再点终点色块</b>，就画出一条「这块该去的家」箭头。画完点「导出」把 JSON 发给 AI 即可。草稿自动存在本机浏览器里。</p>
+
+		<div class="paLayout">
+			<section class="paGrid" id="paGrid" aria-label="PLL 案例列表"></section>
+
+			<aside class="paEditor" id="paEditor" aria-label="连线编辑器">
+				<div class="paEditorHead">
+					<div><span class="paCaseName" id="paCaseName">Aa</span><span id="paCaseChips"></span></div>
+				</div>
+				<div class="paAlg" id="paAlg"></div>
+
+				<div class="paModes" role="group" aria-label="箭头类型">
+					<button class="paMode active" id="paModeSingle" type="button" data-mode="single">单向 &#8594;</button>
+					<button class="paMode" id="paModeDouble" type="button" data-mode="double">双向 &#8596;</button>
+					<span class="paHint" id="paHint">先点起点色块</span>
+				</div>
+
+				<div class="paStageWrap">
+					<div class="paStage" id="paStage"></div>
+					<div class="paStageLabel">上 = 后 B · 下 = 前 F · 左 = 左 L · 右 = 右 R</div>
+				</div>
+
+				<div class="paLegend" aria-label="U 面格子方位">
+					<span><b>U0</b> 后左角 ULB</span><span><b>U2</b> 后右角 UBR</span>
+					<span><b>U1</b> 后棱 UB</span><span><b>U5</b> 右棱 UR</span>
+					<span><b>U3</b> 左棱 UL</span><span><b>U7</b> 前棱 UF</span>
+					<span><b>U6</b> 前左角 UFL</span><span><b>U8</b> 前右角 UFR</span>
+				</div>
+
+				<div class="paListHead"><b>当前箭头</b><span id="paCount"></span></div>
+				<ul class="paArrows" id="paArrows"></ul>
+
+				<div class="paActions">
+					<button class="paBtn" id="paUndo" type="button">撤销</button>
+					<button class="paBtn" id="paClear" type="button">清空</button>
+					<button class="paBtn" id="paReset" type="button">还原站内</button>
+				</div>
+				<div class="paWarn" id="paWarn"></div>
+			</aside>
+		</div>
+
+		<section class="paExport" aria-label="导出">
+			<h2>导出连线结果</h2>
+			<p>导出内容为 <code>{ "cases": [ { "name": "Aa", "arrows": ["U1&gt;U3", ...] } ] }</code>。单向写成 <code>U1&gt;U3</code>，双向写成 <code>U1&lt;&gt;U7</code>，与站内 PLL 数据同一格式。</p>
+			<div class="paExportBtns">
+				<button class="paBtn primary" id="paExportChanged" type="button">导出修改过的案例</button>
+				<button class="paBtn" id="paExportAll" type="button">导出全部 21 个案例</button>
+				<button class="paBtn" id="paCopy" type="button">复制 JSON</button>
+				<button class="paBtn" id="paDownload" type="button">下载 .json</button>
+			</div>
+			<textarea class="paJson" id="paJson" readonly spellcheck="false" aria-label="导出 JSON"></textarea>
+			<p class="paFoot">提示：点错了一条，可以直接点列表右侧的 × 删除，或按「撤销」。按 Esc 取消当前选中的起点。</p>
+		</section>
+	</main>
+
+	<script>
+	(function () {
+		'use strict';
+
+		var DATA = (window.PLL_ARROW_DATA && window.PLL_ARROW_DATA.cases) || [];
+		var STORE_KEY = 'pllArrowDraft:v1';
+		var L0 = 9.305555555555555, PITCH = 19.444444444444443, HALF = 8.75;
+		var PIECE_IDS = ['U0', 'U1', 'U2', 'U3', 'U5', 'U6', 'U7', 'U8'];
+		var LABEL = {
+			U0: '后左角 ULB', U2: '后右角 UBR', U6: '前左角 UFL', U8: '前右角 UFR',
+			U1: '后棱 UB', U3: '左棱 UL', U5: '右棱 UR', U7: '前棱 UF'
+		};
+		var num = function (id) { return Number(String(id).slice(1)); };
+
+		// ---------- 草稿状态 ----------
+		var baseline = {};   // name -> 站内原始箭头
+		var drafts = {};     // name -> 当前草稿
+		var dataByName = {};
+		DATA.forEach(function (c) {
+			baseline[c.name] = (c.arrows || []).slice();
+			dataByName[c.name] = c;
+		});
+		try {
+			var saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+			if (saved && typeof saved === 'object') {
+				Object.keys(saved).forEach(function (k) { if (baseline[k] && Array.isArray(saved[k])) { drafts[k] = saved[k].filter(validArrow); } });
+			}
+		} catch (e) {}
+		Object.keys(baseline).forEach(function (k) { if (!drafts[k]) { drafts[k] = baseline[k].slice(); } });
+
+		var selected = DATA.length ? DATA[0].name : null;
+		var mode = 'single';
+		var pending = null;
+		var undoStack = [];
+		var lastMessage = { text: '', cls: '' };
+
+		// ---------- 工具 ----------
+		function validArrow(t) { return /^U[0-8](<>|>)U[0-8]$/.test(String(t || '')); }
+		function parts(faces) { var o = {}; ['U', 'B', 'F', 'L', 'R'].forEach(function (f, i) { o[f] = faces.slice(i * 9, i * 9 + 9); }); return o; }
+		function center(id) { var i = num(id); return [L0 + (i % 3) * PITCH + HALF, L0 + Math.floor(i / 3) * PITCH + HALF]; }
+		function clone(a) { return a.slice(); }
+		function same(a, b) { return a.length === b.length && a.every(function (x, i) { return x === b[i]; }); }
+		function isDirty(name) { return !same(drafts[name] || [], baseline[name] || []); }
+		function saveDraft() {
+			try { localStorage.setItem(STORE_KEY, JSON.stringify(drafts)); } catch (e) {}
+		}
+		function svgFor(name, arrows, size) {
+			var c = dataByName[name];
+			if (!c || !window.CubeFigure) { return ''; }
+			try { return window.CubeFigure.svg({ state: parts(c.faces), arrows: arrows, view: 'net', palette: 'site', size: size }); }
+			catch (e) { return ''; }
+		}
+		function arrowDesc(t) {
+			if (t.indexOf('<>') >= 0) {
+				var ab = t.split('<>');
+				return LABEL[ab[0]] + ' &#8596; ' + LABEL[ab[1]];
+			}
+			var p = t.split('>');
+			return LABEL[p[0]] + ' &#8594; ' + LABEL[p[1]];
+		}
+		function flash(text, cls) { lastMessage = { text: text, cls: cls || '' }; }
+
+		// ---------- 渲染：左侧网格 ----------
+		function renderGrid() {
+			var grid = document.getElementById('paGrid');
+			grid.innerHTML = '';
+			DATA.forEach(function (c) {
+				var btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'paCard' + (c.name === selected ? ' active' : '') + (isDirty(c.name) ? ' dirty' : '');
+				btn.setAttribute('aria-pressed', c.name === selected ? 'true' : 'false');
+				btn.title = c.name + '：' + c.alg;
+				var tags = '';
+				if (c.source === 'old') { tags += '<span class="paCardTag old">旧公式</span>'; }
+				btn.innerHTML = '<span class="paCardDot"></span>' + tags + svgFor(c.name, drafts[c.name] || [], 75) + '<span class="paCardName">' + c.name + '</span>';
+				btn.addEventListener('click', function () {
+					if (selected !== c.name) { selected = c.name; pending = null; flash(''); renderGrid(); renderEditor(); }
+				});
+				grid.appendChild(btn);
+			});
+		}
+
+		// ---------- 渲染：右侧编辑器 ----------
+		function renderEditor() {
+			var c = dataByName[selected];
+			if (!c) { return; }
+			var arrows = drafts[selected] || [];
+			document.getElementById('paCaseName').textContent = c.name;
+			var chips = '';
+			if (c.source === 'old') { chips += '<span class="paChip old">旧公式</span>'; }
+			if (isDirty(selected)) { chips += '<span class="paChip dirty">已修改</span>'; }
+			document.getElementById('paCaseChips').innerHTML = chips;
+			document.getElementById('paAlg').textContent = c.alg;
+
+			// 模式按钮
+			Array.prototype.forEach.call(document.querySelectorAll('.paMode'), function (b) {
+				b.classList.toggle('active', b.getAttribute('data-mode') === mode);
+			});
+
+			// 大图 + 热点
+			var stage = document.getElementById('paStage');
+			stage.innerHTML = svgFor(selected, arrows, 300);
+			var svg = stage.querySelector('svg');
+			if (svg) {
+				svg.setAttribute('aria-label', 'PLL ' + c.name + ' 状态图，可点击 U 面 8 个块位连线');
+				PIECE_IDS.forEach(function (id) {
+					var p = center(id);
+					var hit = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+					hit.setAttribute('class', 'paHot' + (pending === id ? ' sel' : ''));
+					hit.setAttribute('cx', p[0].toFixed(3));
+					hit.setAttribute('cy', p[1].toFixed(3));
+					hit.setAttribute('r', '8.9');
+					hit.setAttribute('data-id', id);
+					var title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+					title.textContent = id + ' · ' + LABEL[id];
+					hit.appendChild(title);
+					hit.addEventListener('click', function () { onCellClick(id); });
+					svg.appendChild(hit);
+				});
+			}
+
+			// 提示
+			var hint = document.getElementById('paHint');
+			if (pending) { hint.textContent = '起点 ' + pending + ' · 再点终点'; hint.className = 'paHint sel'; }
+			else { hint.textContent = '先点起点色块'; hint.className = 'paHint'; }
+
+			// 箭头列表
+			var ul = document.getElementById('paArrows');
+			ul.innerHTML = '';
+			if (!arrows.length) {
+				var li0 = document.createElement('li');
+				li0.className = 'paEmpty';
+				li0.textContent = '还没有箭头。在图上点两个色块就能连一条。';
+				ul.appendChild(li0);
+			}
+			arrows.forEach(function (t, idx) {
+				var li = document.createElement('li');
+				li.className = 'paArrow';
+				var sym = t.indexOf('<>') >= 0 ? t.replace('<>', ' &#8596; ') : t.replace('>', ' &#8594; ');
+				li.innerHTML = '<span class="pair">' + sym + '</span><span class="desc">' + arrowDesc(t) + '</span>';
+				var del = document.createElement('button');
+				del.type = 'button'; del.className = 'del'; del.title = '删除这条箭头'; del.setAttribute('aria-label', '删除 ' + t);
+				del.textContent = '\u00d7';
+				del.addEventListener('click', function () { mutate(function () { drafts[selected] = drafts[selected].filter(function (x) { return x !== t; }); }, '已删除 ' + t); });
+				li.appendChild(del);
+				ul.appendChild(li);
+			});
+			document.getElementById('paCount').textContent = arrows.length ? arrows.length + ' 条' : '';
+
+			// 按钮状态
+			document.getElementById('paUndo').disabled = undoStack.length === 0;
+			document.getElementById('paClear').disabled = arrows.length === 0;
+			document.getElementById('paReset').disabled = !isDirty(selected);
+
+			// 警告/提示
+			var warn = document.getElementById('paWarn');
+			warn.textContent = lastMessage.text || warningsFor(arrows).join('  ');
+			warn.className = 'paWarn' + (lastMessage.cls ? ' ' + lastMessage.cls : (warningsFor(arrows).length ? '' : ' good'));
+		}
+
+		/** 非阻断校验：同一块重复当起点/终点、箭头指向自己 */
+		function warningsFor(arrows) {
+			var out = [];
+			var src = {}, dst = {};
+			arrows.forEach(function (t) {
+				if (t.indexOf('<>') >= 0) {
+					var ab = t.split('<>');
+					src[ab[0]] = (src[ab[0]] || 0) + 1; src[ab[1]] = (src[ab[1]] || 0) + 1;
+					dst[ab[1]] = (dst[ab[1]] || 0) + 1; dst[ab[0]] = (dst[ab[0]] || 0) + 1;
+				} else {
+					var p = t.split('>');
+					if (p[0] === p[1]) { out.push(p[0] + ' 指向自己'); }
+					src[p[0]] = (src[p[0]] || 0) + 1; dst[p[1]] = (dst[p[1]] || 0) + 1;
+				}
+			});
+			Object.keys(src).forEach(function (k) { if (src[k] > 1) { out.push(k + ' 作为起点出现 ' + src[k] + ' 次'); } });
+			Object.keys(dst).forEach(function (k) { if (dst[k] > 1) { out.push(k + ' 作为终点出现 ' + dst[k] + ' 次'); } });
+			return out;
+		}
+
+		// ---------- 交互 ----------
+		function mutate(fn, message) {
+			if (!selected) { return; }
+			var before = clone(drafts[selected]);
+			fn();
+			var after = drafts[selected];
+			// 去重
+			var seen = {};
+			drafts[selected] = after.filter(function (t) { if (seen[t]) { return false; } seen[t] = true; return true; });
+			if (same(before, drafts[selected])) { return; }
+			undoStack.push({ name: selected, arrows: before });
+			if (undoStack.length > 80) { undoStack.shift(); }
+			saveDraft();
+			flash(message || '', '');
+			renderGrid(); renderEditor();
+		}
+
+		function onCellClick(id) {
+			if (!selected) { return; }
+			if (!pending) {
+				pending = id;
+				flash('已选起点 ' + id + '（' + LABEL[id] + '），再点终点', '');
+				renderEditor();
+				return;
+			}
+			if (pending === id) {
+				pending = null;
+				flash('已取消起点', '');
+				renderEditor();
+				return;
+			}
+			var a = pending, b = id;
+			pending = null;
+			if (mode === 'double') {
+				var lo = num(a) < num(b) ? a : b, hi = num(a) < num(b) ? b : a;
+				mutate(function () {
+					var list = drafts[selected].filter(function (t) { return t !== a + '>' + b && t !== b + '>' + a && t !== lo + '<>' + hi; });
+					list.push(lo + '<>' + hi);
+					drafts[selected] = list;
+				}, '已加双向 ' + lo + '<>' + hi);
+			} else {
+				// 已有同向：不动；已有反向或同格双向：把涉及这两格的那条合并/覆盖成双向
+				var cur = drafts[selected] || [];
+				var fwd = a + '>' + b, rev = b + '>' + a;
+				var lo2 = num(a) < num(b) ? a : b, hi2 = num(a) < num(b) ? b : a;
+				var dbl = lo2 + '<>' + hi2;
+				if (cur.indexOf(fwd) >= 0) {
+					flash(fwd + ' 已存在', '');
+					renderEditor();
+				} else if (cur.indexOf(rev) >= 0 || cur.indexOf(dbl) >= 0) {
+					mutate(function () {
+						var list = cur.filter(function (t) { return t !== rev && t !== dbl && t !== fwd; });
+						list.push(dbl);
+						drafts[selected] = list;
+					}, '已改为双向 ' + dbl);
+				} else {
+					mutate(function () {
+						drafts[selected] = cur.concat(fwd);
+					}, '已加 ' + fwd);
+				}
+			}
+		}
+
+		document.getElementById('paModeSingle').addEventListener('click', function () { mode = 'single'; renderEditor(); });
+		document.getElementById('paModeDouble').addEventListener('click', function () { mode = 'double'; renderEditor(); });
+		document.getElementById('paUndo').addEventListener('click', function () {
+			var last = undoStack.pop();
+			if (!last) { return; }
+			selected = last.name; drafts[selected] = last.arrows; pending = null;
+			saveDraft(); flash('已撤销', ''); renderGrid(); renderEditor();
+		});
+		document.getElementById('paClear').addEventListener('click', function () {
+			mutate(function () { drafts[selected] = []; }, '已清空 ' + selected);
+		});
+		document.getElementById('paReset').addEventListener('click', function () {
+			mutate(function () { drafts[selected] = baseline[selected].slice(); }, '已还原 ' + selected + ' 的站内箭头');
+		});
+		document.addEventListener('keydown', function (e) {
+			if (e.key === 'Escape' && pending) { pending = null; flash('已取消起点', ''); renderEditor(); }
+		});
+
+		// ---------- 导出 ----------
+		function buildPayload(which) {
+			var cases = DATA.filter(function (c) { return which === 'all' || isDirty(c.name); }).map(function (c) { return { name: c.name, arrows: (drafts[c.name] || []).slice() }; });
+			return { exportedAt: new Date().toISOString(), cases: cases };
+		}
+		function showPayload(which) {
+			var payload = buildPayload(which);
+			var text = JSON.stringify(payload, null, 2);
+			document.getElementById('paJson').value = text;
+			return text;
+		}
+		document.getElementById('paExportChanged').addEventListener('click', function () {
+			var t = showPayload('changed');
+			var n = JSON.parse(t).cases.length;
+			flash(n ? '已生成 ' + n + ' 个修改过的案例 JSON' : '还没有修改过任何案例', n ? 'good' : '');
+			renderEditor();
+		});
+		document.getElementById('paExportAll').addEventListener('click', function () {
+			showPayload('all'); flash('已生成全部 21 个案例 JSON', 'good'); renderEditor();
+		});
+		document.getElementById('paCopy').addEventListener('click', function () {
+			var ta = document.getElementById('paJson');
+			if (!ta.value) { showPayload('all'); }
+			ta.select();
+			var done = function () { flash('已复制到剪贴板', 'good'); renderEditor(); };
+			if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(ta.value).then(done, function () { try { document.execCommand('copy'); done(); } catch (e) {} }); }
+			else { try { document.execCommand('copy'); done(); } catch (e) {} }
+		});
+		document.getElementById('paDownload').addEventListener('click', function () {
+			var ta = document.getElementById('paJson');
+			if (!ta.value) { showPayload('all'); }
+			var blob = new Blob([ta.value], { type: 'application/json' });
+			var url = URL.createObjectURL(blob);
+			var a = document.createElement('a');
+			a.href = url; a.download = 'pll-arrows.json';
+			document.body.appendChild(a); a.click(); a.remove();
+			setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+			flash('已下载 pll-arrows.json', 'good'); renderEditor();
+		});
+
+		// ---------- 启动 ----------
+		function initNav() {
+			if (window.siteNav && typeof window.siteNav.init === 'function') {
+				try {
+					window.siteNav.init({
+						setTheme: function (theme) {
+							document.documentElement.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
+						}
+					});
+				} catch (e) {}
+			}
+		}
+		function start() {
+			initNav();
+			if (!DATA.length) { document.getElementById('paGrid').innerHTML = '<p class="paEmpty">没有读到 PLL 数据，请刷新重试。</p>'; return; }
+			renderGrid();
+			renderEditor();
+		}
+		if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', start); } else { start(); }
+	})();
+	</script>
+</body>
+</html>
