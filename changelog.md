@@ -1,3 +1,33 @@
+## [22.13.2923] - 2026-12-28
+
+### Cube/Analyzer
+
+#### Fixed
+- 修复打乱状态下刷新公式时没有按魔方当前状态反算的问题。 `Done #55`
+
+### Cube/algs
+
+#### Changed
+- PLL 公式库更新了 11 条公式（Aa、Ab、H、Ja、Nb、Ra、Rb、Ua、Ub、V、Z）。 `Refs #57`
+- PLL 案例示意图随新公式重新计算，Aa、Ab、Ja、Rb、Z 的图有变化。 `Refs #57`
+- PLL 换位箭头更新：Aa、Ab、Ga、Gb、Gc、Gd、Ja、Jb、Ra、Rb、Z 共 11 个案例改用手工连线结果，其余案例按公式重算。 `Refs #57`
+- H perm 的公式修正为 `M'2 U' M2 U'2 M'2 U' M'2`，原写法会打乱前两层。 `Refs #57`
+
+### Cube/PllArrows
+
+#### Added
+- 新增 PLL 换位箭头连线页，可给 21 个案例手工连线、撤销并导出 JSON。 `Refs #57`
+
+### Cube
+
+#### Changed
+- Cube 目录页新增 PllArrows 入口。 `Refs #57`
+
+### docs
+
+#### Changed
+- PLL 公式库说明文档同步了新公式与手工连线箭头的口径。 `Refs #57`
+
 ## [22.12.2902] - 2026-12-04
 
 ### Tools/DarkPDF
