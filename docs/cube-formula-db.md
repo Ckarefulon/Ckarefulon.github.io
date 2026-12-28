@@ -40,9 +40,9 @@ Cube/algs/
   "cases": [
     {
       "name": "Aa",
-      "alg": "x R' U R' D2 R U' R' D2 R2 x'",
-      "faces": "yyyyyyyyyobobbbbbbggbggggggbrrrrrrrrrogoooooo",
-      "arrows": ["U0>U2", "U2>U8", "U8>U0"]
+      "alg": "r U r' U' r' F r2 U' r' U' r U r' F'",
+      "faces": "yyyyyyyyyorbbbbbbbgooggggggrgrrrrrrrbbgoooooo",
+      "arrows": ["U2>U6", "U6>U0", "U0>U2"]
     }
   ]
 }
@@ -52,7 +52,7 @@ Cube/algs/
 |---|---|
 | `alg` | **复原公式**（解掉该案例）。手写公式优先，其余由原始打乱公式取逆得到 |
 | `faces` | 45 字符串，按 `faceOrder`（U/B/F/L/R）每面 9 格，行优先。**由公式真实算出**，保证图与公式一致 |
-| `arrows` | **只有 PLL 有**。`"U0>U2"` 单向、`"U1<>U7"` 双头；`U0..U8` = 顶面九格的行优先编号。箭头方向 = 该格上的块**该回的家**（由公式的真实置换算出，与 `faces` 一致） |
+| `arrows` | **只有 PLL 有**。`"U0>U2"` 单向、`"U1<>U7"` 双头；`U0..U8` = 顶面九格的行优先编号。箭头方向 = 该格上的块**该回的家**。Aa、Ab、Ga、Gb、Gc、Gd、Ja、Jb、Ra、Rb、Z 共 11 个案例以 `/Cube/PllArrows/` 手工连线导出的结果为准（允许与公式真实置换不同）；其余 10 个由公式的真实置换算出，与 `faces` 一致 |
 
 ### faces 的三种口径
 

@@ -697,7 +697,7 @@
     if(typeof Worker!=='function'){workerState.broken=true;return null}
     try{
       // 带版本号，避免旧 Worker 被缓存（与 index.html 里的 ?v= 同口径）
-      const w=new Worker('./assets/scramble-worker.js?v=2875');
+      const w=new Worker('./assets/scramble-worker.js?v=2923');
       w.onmessage=e=>{
         const d=e.data||{};
         if(d.type==='ready'){workerState.ready=true;return}
